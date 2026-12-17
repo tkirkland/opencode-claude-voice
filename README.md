@@ -9,8 +9,9 @@ This is an unofficial plugin. The speech service is undocumented and can change 
 ## Requirements
 
 - Windows x64, or Debian/Ubuntu x64
-- OpenCode 2.x (tested on 2.5.1 and 2.6.0)
-- Claude Code installed, on `PATH` as `claude`, and logged in with a claude.ai subscription
+- OpenCode 2.0 or later (tested on 2.5.1 and 2.6.0)
+- A Claude account, meaning a claude.ai login on a subscription plan (tested on Max). An Anthropic API or Console account is not needed and will not work: per Claude Code's documentation, the speech service is only available to a claude.ai login, not to an API key.
+- Claude Code installed, on `PATH` as `claude`, and signed in with that Claude account
 
 ## Install
 
