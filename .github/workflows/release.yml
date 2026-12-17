@@ -28,7 +28,11 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
 
       - name: Version
         shell: pwsh
@@ -42,6 +46,7 @@ jobs:
       - name: Check the plugin source
         shell: pwsh
         run: |
+          "node $(node --version)"
           foreach ($f in @('tui.js') + (Get-ChildItem lib -Filter *.js | ForEach-Object { $_.FullName })) {
             node --check $f
             if ($LASTEXITCODE -ne 0) { throw "syntax error in $f" }
@@ -96,7 +101,7 @@ jobs:
           if ($c.plugins -notcontains 'some-other-plugin') { throw 'other plugin was lost on uninstall' }
           if (Test-Path (Join-Path $app 'tui.js')) { throw 'files left after uninstall' }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: |
@@ -107,7 +112,11 @@ jobs:
   linux:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
 
       - name: Version
         env:
@@ -119,6 +128,7 @@ jobs:
 
       - name: Check the plugin source
         run: |
+          echo "node $(node --version)"
           for f in tui.js lib/*.js; do node --check "$f"; done
           python3 -m py_compile packaging/opencode-claude-voice
 
@@ -168,7 +178,7 @@ jobs:
           sudo apt-get remove -y opencode-claude-voice
           test ! -e /usr/lib/opencode-claude-voice/tui.js
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux
           path: |
@@ -181,10 +191,10 @@ jobs:
     needs: [windows, linux]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: out
       - name: Publish the release
