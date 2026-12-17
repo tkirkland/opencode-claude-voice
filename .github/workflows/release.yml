@@ -36,7 +36,8 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
           $v = if ($env:INPUT_VERSION) { $env:INPUT_VERSION.TrimStart('v') } elseif ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF_NAME.Substring(1) } else { (Get-Content package.json -Raw | ConvertFrom-Json).version }
-          if ($v -notmatch '^\d+\.\d+\.\d+([.-][0-9A-Za-z.]+)?          "OCV_VERSION=$v" >> $env:GITHUB_ENV
+          if ($v -notmatch '^\d+\.\d+\.\d+([.-][0-9A-Za-z.]+)?$') { throw "'$v' is not a version like 1.2.3" }
+          "OCV_VERSION=$v" >> $env:GITHUB_ENV
 
       - name: Check the plugin source
         shell: pwsh
@@ -113,7 +114,8 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
           if [ -n "$INPUT_VERSION" ]; then v="${INPUT_VERSION#v}"; elif [ "${GITHUB_REF#refs/tags/v}" != "$GITHUB_REF" ]; then v="${GITHUB_REF_NAME#v}"; else v="$(node -p "require('./package.json').version")"; fi
-          echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?          echo "OCV_VERSION=$v" >> "$GITHUB_ENV"
+          echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?$' || { echo "'$v' is not a version like 1.2.3" >&2; exit 1; }
+          echo "OCV_VERSION=$v" >> "$GITHUB_ENV"
 
       - name: Check the plugin source
         run: |
