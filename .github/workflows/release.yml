@@ -125,6 +125,7 @@ jobs:
           if /usr/lib/opencode-claude-voice/bin/rec </dev/null >/dev/null 2>rec.err; then echo "recorder exited 0"; else echo "recorder exit $? ($(cat rec.err))"; fi
 
           export HOME="$(mktemp -d)"
+          export XDG_CONFIG_HOME="$HOME/.config"
           mkdir -p "$HOME/.config/opencode"
           echo '{ "$schema": "https://opencode.ai/v2/cli.json", "theme": { "name": "dracula" }, "plugins": ["some-other-plugin"] }' > "$HOME/.config/opencode/cli.json"
           opencode-claude-voice status | grep -q "not enabled"
