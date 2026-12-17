@@ -4,7 +4,8 @@
 //   node e2e.mjs sample.wav         live text into an empty prompt
 //   node e2e.mjs sample.wav edit    the prompt is edited by hand mid-dictation
 //   node e2e.mjs sample.wav cancel  dictation is cancelled half way
-//   node e2e.mjs --mic 5            record the microphone for 5 seconds
+//   node e2e.mjs --mic 5            record the microphone for 5 seconds with the bundled recorder
+//   node e2e.mjs --mic 5 cmd args   the same, recording with another command
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -44,7 +45,9 @@ function wavSource(file) {
 
 function micSource() {
   return () => {
-    const child = spawn(path.join(HERE, "..", "bin", "rec.exe"), [], { stdio: ["pipe", "pipe", "inherit"] });
+    const custom = process.argv.slice(4);
+    const bundled = path.join(HERE, "..", "bin", process.platform === "win32" ? "rec.exe" : "rec");
+    const child = spawn(custom[0] ?? bundled, custom.slice(1), { stdio: ["pipe", "pipe", "inherit"] });
     const closed = new Promise((r) => child.once("close", r));
     return { onData(f) { child.stdout.on("data", f); }, stop() { child.stdin.end(); return closed; }, kill() { child.kill(); } };
   };

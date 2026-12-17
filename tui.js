@@ -4,7 +4,8 @@
 // and is never sent for you unless autoSubmit is on.
 //
 //   hold space          dictate while held; release to finish
-//   alt+v or /voice     start dictation; again to finish
+//   alt+v               start dictation; again to finish
+//   /voice              turn voice on or off (also /voice on, /voice off); the choice is remembered
 //   /voice-cancel       stop and take the dictated text back out
 //
 // Options (cli.json -> plugins[].options):
@@ -12,28 +13,33 @@
 //   keybind        start/finish key, default "alt+v"
 //   cancelKeybind  cancel key, default none
 //   holdSpace      hold the spacebar to dictate, default true
-//   device         input device number from `bin\rec.exe --list`, default system default
+//   device         input device: a number from `rec.exe --list` on Windows, an ALSA name from
+//                  `rec --list` on Linux; default is the system default
 //   autoSubmit     send the prompt when dictation finishes, default false
 //   claudePath     Claude Code executable, default "claude"
 //   recordCommand  array: a command that writes raw PCM s16le 16 kHz mono to stdout
-//                  (replaces bin\rec.exe; needed on anything but Windows)
+//                  (replaces the bundled recorder)
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { startDictation } from "./lib/dictation.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const REC = path.join(HERE, "bin", "rec.exe");
-const LOG = path.join(HERE, "voice.log");
+const REC = path.join(HERE, "bin", process.platform === "win32" ? "rec.exe" : "rec");
+// The plugin folder can be read-only (a system package), so the log lives in the user's state folder.
+const STATE_DIR = path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "opencode-claude-voice");
+const LOG = path.join(STATE_DIR, "voice.log");
 const MAX_RECORD_MS = 10 * 60 * 1000;
-// A held spacebar reaches the terminal as key repeats: measured here as one press, a gap of about
+// A held spacebar reaches the terminal as key repeats: measured as one press, a gap of about
 // 490 ms, then a press every 26-36 ms. There is no release event, so release is the repeats stopping.
 const HOLD_REPEAT_MS = 70;   // presses closer together than this are key repeats
 const HOLD_STREAK = 3;       // presses in a row that count as a hold
 const HOLD_RELEASE_MS = 180; // no repeat for this long means the key was released
 
 function makeLog() {
+  try { fs.mkdirSync(STATE_DIR, { recursive: true }); } catch {}
   try { if (fs.statSync(LOG).size > 512 * 1024) fs.truncateSync(LOG, 0); } catch {}
   return (line) => {
     try { fs.appendFileSync(LOG, `${new Date().toISOString()} ${line}\n`); } catch {}
@@ -51,6 +57,7 @@ function recorder(options, log, onFail) {
     let stopping = false;
     const closed = new Promise((resolve) => child.once("close", resolve));
     child.stderr.on("data", (c) => { stderr += c; });
+    child.stdin.on("error", () => {});
     child.once("error", (err) => { log(`recorder failed to start: ${err.message}`); onFail(`Could not start the recorder: ${err.message}`); });
     child.once("exit", (code) => {
       if (!stopping && code !== 0) { log(`recorder exited ${code}: ${stderr.trim()}`); onFail(`Recorder stopped: ${stderr.trim() || `exit ${code}`}`); }
@@ -75,11 +82,15 @@ export default {
     const log = makeLog();
     const toggleKey = typeof options.keybind === "string" ? options.keybind : "alt+v";
     const cancelKey = typeof options.cancelKeybind === "string" ? options.cancelKeybind : false;
+    const holdEnabled = options.holdSpace !== false;
+    // The on/off switch set by /voice. Kept in OpenCode's plugin storage, so it survives restarts.
+    const [settings, updateSettings] = context.storage.store("settings", { initial: { enabled: true } });
+    const voiceOn = () => settings.enabled !== false;
+
     let active;    // current dictation
     let finishing = false;
     let timer;
     let disposed = false;
-    const holdEnabled = options.holdSpace !== false;
     let lastSpace = 0;
     let streak = 0;
     let holding = false;
@@ -94,6 +105,7 @@ export default {
     };
 
     function promptEditor() {
+      if (context.keymap.mode.current() !== "base") return undefined;
       const input = context.renderer.currentFocusedRenderable;
       const route = context.ui.router.current();
       if (!["home", "session"].includes(route.type)) return undefined;
@@ -166,6 +178,29 @@ export default {
       toast("Dictation cancelled.", "info", 1500);
     }
 
+    function toggle() {
+      if (active) { finish(); return; }
+      if (!voiceOn()) { toast("Voice is off. /voice on turns it on.", "warning"); return; }
+      start();
+    }
+
+    // /voice, /voice on, /voice off
+    async function setSwitch(input) {
+      const word = String(input ?? "").trim().toLowerCase();
+      if (word && !["on", "off"].includes(word)) { toast("Use /voice on or /voice off.", "warning"); return; }
+      const next = word ? word === "on" : !voiceOn();
+      if (!next && active) cancel();
+      try {
+        await updateSettings((draft) => { draft.enabled = next; });
+      } catch (err) {
+        log(`could not save the switch: ${err.message}`);
+        toast(`Could not save the setting: ${err.message}`, "error", 6000);
+        return;
+      }
+      log(`voice ${next ? "on" : "off"}`);
+      toast(next ? `Voice on. ${holdEnabled ? "Hold space" : toggleKey} to dictate.` : "Voice off.", "info", 2500);
+    }
+
     function release() {
       holding = false;
       log("hold released");
@@ -181,6 +216,7 @@ export default {
         releaseTimer = setTimeout(release, HOLD_RELEASE_MS);
         return undefined;
       }
+      if (!voiceOn()) return false;
       streak = now - lastSpace < HOLD_REPEAT_MS ? streak + 1 : 1;
       lastSpace = now;
       if (streak < HOLD_STREAK || active) return false;
@@ -202,6 +238,7 @@ export default {
       return undefined;
     }
 
+    // Keys: only while the prompt has the keyboard.
     context.keymap.layer(() => ({
       priority: 10,
       commands: [
@@ -218,8 +255,24 @@ export default {
           group: "Voice",
           bind: toggleKey,
           palette: true,
-          slash: { name: "voice" },
-          run: () => { if (active) finish(); else start(); },
+          run: () => toggle(),
+        },
+      ],
+      bindings: ["claude-voice.toggle", ...(holdEnabled ? ["claude-voice.hold"] : [])],
+    }));
+
+    // Slash commands: slash completion runs in its own keymap mode, so these are registered globally.
+    context.keymap.layer(() => ({
+      mode: "global",
+      commands: [
+        {
+          id: "claude-voice.switch",
+          title: "Voice: turn on or off",
+          description: "Turn voice dictation on or off (/voice on, /voice off)",
+          group: "Voice",
+          palette: true,
+          slash: { name: "voice", arguments: true },
+          run: (input) => setSwitch(input),
         },
         {
           id: "claude-voice.cancel",
@@ -231,10 +284,10 @@ export default {
           run: () => cancel(),
         },
       ],
-      bindings: ["claude-voice.toggle", "claude-voice.cancel", ...(holdEnabled ? ["claude-voice.hold"] : [])],
+      bindings: ["claude-voice.cancel"],
     }));
 
-    log(`loaded (opencode ${context.app?.version ?? "?"}, key ${toggleKey}, hold space ${holdEnabled ? "on" : "off"})`);
+    log(`loaded (opencode ${context.app?.version ?? "?"}, ${process.platform}, key ${toggleKey}, hold space ${holdEnabled ? "on" : "off"}, voice ${voiceOn() ? "on" : "off"})`);
 
     return () => {
       log("disposed");

@@ -1,0 +1,173 @@
+name: release
+
+# Builds the recorder and the installer for Windows and for Debian/Ubuntu, installs and removes each
+# on the runner as a test, and on a version tag (v1.2.3) attaches both to a GitHub release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        shell: pwsh
+        run: |
+          $v = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF_NAME.Substring(1) } else { (Get-Content package.json -Raw | ConvertFrom-Json).version }
+          "OCV_VERSION=$v" >> $env:GITHUB_ENV
+
+      - name: Check the plugin source
+        shell: pwsh
+        run: |
+          foreach ($f in @('tui.js') + (Get-ChildItem lib -Filter *.js | ForEach-Object { $_.FullName })) {
+            node --check $f
+            if ($LASTEXITCODE -ne 0) { throw "syntax error in $f" }
+          }
+
+      - name: Build rec.exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force bin | Out-Null
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize /out:bin\rec.exe src\rec.cs
+          if ($LASTEXITCODE -ne 0) { throw 'csc failed' }
+          & bin\rec.exe --list
+          if ($LASTEXITCODE -ne 0) { throw 'rec.exe --list failed' }
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y; if ($LASTEXITCODE -ne 0) { throw 'could not install Inno Setup' } }
+          & $iscc installer\windows.iss
+          if ($LASTEXITCODE -ne 0) { throw 'ISCC failed' }
+          Get-ChildItem dist
+
+      - name: Test install and uninstall
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist -Filter *-setup.exe)[0].FullName
+          $app = Join-Path $env:LOCALAPPDATA 'opencode-claude-voice'
+          $cfg = Join-Path $env:USERPROFILE '.config\opencode\cli.json'
+          # An existing config that must survive.
+          New-Item -ItemType Directory -Force (Split-Path $cfg) | Out-Null
+          '{ "$schema": "https://opencode.ai/v2/cli.json", "theme": { "name": "dracula" }, "plugins": ["some-other-plugin"] }' | Set-Content $cfg -Encoding utf8
+
+          Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+          foreach ($f in 'tui.js', 'package.json', 'lib\session.js', 'bin\rec.exe', 'cli-config.ps1') {
+            if (-not (Test-Path (Join-Path $app $f))) { throw "not installed: $f" }
+          }
+          $c = Get-Content $cfg -Raw | ConvertFrom-Json
+          Get-Content $cfg -Raw
+          if ($c.theme.name -ne 'dracula') { throw 'theme was lost' }
+          if ($c.plugins -notcontains 'some-other-plugin') { throw 'other plugin was lost' }
+          $want = ($app -replace '\\', '/')
+          if (@($c.plugins | Where-Object { $_.package -eq $want }).Count -ne 1) { throw 'plugin entry missing after install' }
+          & (Join-Path $app 'bin\rec.exe') --list
+          if ($LASTEXITCODE -ne 0) { throw 'installed rec.exe failed' }
+
+          Start-Process (Join-Path $app 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+          for ($i = 0; $i -lt 30 -and (Test-Path (Join-Path $app 'tui.js')); $i++) { Start-Sleep 1 }
+          $c = Get-Content $cfg -Raw | ConvertFrom-Json
+          Get-Content $cfg -Raw
+          if (@($c.plugins | Where-Object { $_.package -eq $want }).Count -ne 0) { throw 'plugin entry left after uninstall' }
+          if ($c.plugins -notcontains 'some-other-plugin') { throw 'other plugin was lost on uninstall' }
+          if (Test-Path (Join-Path $app 'tui.js')) { throw 'files left after uninstall' }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/*-setup.exe
+            bin/rec.exe
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        run: |
+          if [ "${GITHUB_REF#refs/tags/v}" != "$GITHUB_REF" ]; then v="${GITHUB_REF_NAME#v}"; else v="$(node -p "require('./package.json').version")"; fi
+          echo "OCV_VERSION=$v" >> "$GITHUB_ENV"
+
+      - name: Check the plugin source
+        run: |
+          for f in tui.js lib/*.js; do node --check "$f"; done
+          python3 -m py_compile packaging/opencode-claude-voice
+
+      - name: Build rec
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libasound2-dev
+          mkdir -p bin
+          gcc -O2 -Wall -Wextra -o bin/rec src/rec-linux.c -lasound
+
+      - name: Build the package
+        run: |
+          sh packaging/build-deb.sh "$OCV_VERSION"
+          dpkg-deb --info dist/*.deb
+          dpkg-deb --contents dist/*.deb
+
+      - name: Test install and removal
+        run: |
+          sudo apt-get install -y ./dist/*.deb
+          test -x /usr/lib/opencode-claude-voice/bin/rec
+          test -f /usr/lib/opencode-claude-voice/tui.js
+          # The runner has no sound card: --list must still run, and recording must fail cleanly, not hang.
+          /usr/lib/opencode-claude-voice/bin/rec --list
+          if /usr/lib/opencode-claude-voice/bin/rec </dev/null >/dev/null 2>rec.err; then echo "recorder exited 0"; else echo "recorder exit $? ($(cat rec.err))"; fi
+
+          export HOME="$(mktemp -d)"
+          mkdir -p "$HOME/.config/opencode"
+          echo '{ "$schema": "https://opencode.ai/v2/cli.json", "theme": { "name": "dracula" }, "plugins": ["some-other-plugin"] }' > "$HOME/.config/opencode/cli.json"
+          opencode-claude-voice status | grep -q "not enabled"
+          opencode-claude-voice enable
+          opencode-claude-voice enable | grep -q "Already"
+          cat "$HOME/.config/opencode/cli.json"
+          python3 - <<'EOF'
+          import json, os
+          c = json.load(open(os.path.expanduser("~/.config/opencode/cli.json")))
+          assert c["theme"]["name"] == "dracula", "theme was lost"
+          assert "some-other-plugin" in c["plugins"], "other plugin was lost"
+          assert sum(1 for p in c["plugins"] if isinstance(p, dict) and p.get("package") == "/usr/lib/opencode-claude-voice") == 1, "entry missing"
+          EOF
+          opencode-claude-voice disable
+          python3 - <<'EOF'
+          import json, os
+          c = json.load(open(os.path.expanduser("~/.config/opencode/cli.json")))
+          assert c["plugins"] == ["some-other-plugin"], c
+          EOF
+          sudo apt-get remove -y opencode-claude-voice
+          test ! -e /usr/lib/opencode-claude-voice/tui.js
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            dist/*.deb
+            bin/rec
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mv out/windows/bin/rec.exe out/rec-windows-x64.exe
+          mv out/linux/bin/rec out/rec-linux-x64
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes \
+            out/windows/dist/*-setup.exe out/linux/dist/*.deb out/rec-windows-x64.exe out/rec-linux-x64

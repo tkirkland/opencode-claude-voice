@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Turns the opencode-claude-voice plugin on or off for the current user.
+
+The package installs the plugin system-wide; OpenCode's terminal config is per
+user, so each user adds the plugin to their own ~/.config/opencode/cli.json:
+
+    opencode-claude-voice enable     add the plugin to cli.json
+    opencode-claude-voice disable    remove it again
+    opencode-claude-voice status     show whether it is there
+"""
+import json
+import os
+import shutil
+import sys
+import time
+
+PLUGIN = os.environ.get("OPENCODE_CLAUDE_VOICE_DIR", "/usr/lib/opencode-claude-voice")
+SCHEMA = "https://opencode.ai/v2/cli.json"
+
+
+def config_path():
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "opencode", "cli.json")
+
+
+def package_of(entry):
+    if isinstance(entry, str):
+        return entry
+    if isinstance(entry, dict):
+        return entry.get("package")
+    return None
+
+
+def is_ours(entry):
+    package = package_of(entry)
+    return isinstance(package, str) and os.path.normpath(package) == os.path.normpath(PLUGIN)
+
+
+def load(path):
+    if not os.path.exists(path):
+        return {"$schema": SCHEMA}
+    with open(path, encoding="utf-8") as handle:
+        try:
+            data = json.load(handle)
+        except ValueError as err:
+            sys.exit(f"{path} is not valid JSON ({err}). Nothing was changed.")
+    if not isinstance(data, dict):
+        sys.exit(f"{path} does not hold a JSON object. Nothing was changed.")
+    plugins = data.get("plugins", [])
+    if not isinstance(plugins, list):
+        sys.exit(f'"plugins" in {path} is not a list. Nothing was changed.')
+    return data
+
+
+def save(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if os.path.exists(path):
+        stamp = time.strftime('%Y%m%d%H%M%S')
+        backup = f"{path}.bak-{stamp}"
+        count = 1
+        while os.path.exists(backup):
+            count += 1
+            backup = f"{path}.bak-{stamp}-{count}"
+        shutil.copy2(path, backup)
+        print(f"Backed up {path} to {backup}")
+    temp = path + ".tmp"
+    with open(temp, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, indent=2, ensure_ascii=False)
+        handle.write("\n")
+    os.replace(temp, path)
+
+
+def main():
+    action = sys.argv[1] if len(sys.argv) == 2 else ""
+    if action not in ("enable", "disable", "status"):
+        sys.exit(__doc__.strip())
+    if os.geteuid() == 0 and not os.environ.get("OPENCODE_CLAUDE_VOICE_ALLOW_ROOT"):
+        sys.exit("Run this as the user who uses OpenCode, not as root.")
+    path = config_path()
+    data = load(path)
+    plugins = data.get("plugins", [])
+    present = any(is_ours(entry) for entry in plugins)
+
+    if action == "status":
+        print(f"{'enabled' if present else 'not enabled'} in {path}")
+        return
+    if action == "enable":
+        if present:
+            print(f"Already enabled in {path}")
+            return
+        data["plugins"] = plugins + [{"package": PLUGIN, "options": {"language": "en"}}]
+        save(path, data)
+        print(f"Enabled in {path}. Restart OpenCode.")
+        return
+    if not present:
+        print(f"Not enabled in {path}")
+        return
+    data["plugins"] = [entry for entry in plugins if not is_ours(entry)]
+    if not data["plugins"]:
+        del data["plugins"]
+    save(path, data)
+    print(f"Removed from {path}. Restart OpenCode.")
+
+
+if __name__ == "__main__":
+    main()
