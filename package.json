@@ -1,0 +1,10 @@
+{
+  "name": "opencode-claude-voice",
+  "version": "0.1.0",
+  "description": "Voice dictation for the OpenCode V2 terminal UI through the speech service Claude Code uses (claude.ai login).",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./tui": "./tui.js"
+  }
+}
